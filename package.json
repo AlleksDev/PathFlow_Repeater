@@ -1,0 +1,14 @@
+{
+  "name": "pathflow-repeater",
+  "version": "1.0.0",
+  "description": "Figma plugin to repeat elements along a vector path with arc-length sampling and progressive transforms.",
+  "main": "dist/code.js",
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc --watch"
+  },
+  "devDependencies": {
+    "@figma/plugin-typings": "^1.104.0",
+    "typescript": "^5.7.2"
+  }
+}

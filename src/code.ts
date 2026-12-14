@@ -1,0 +1,893 @@
+// PathFlow Repeater — Figma Plugin Sandbox Logic
+// Compiled directly via `tsc` without external bundlers (no module imports/exports).
+
+figma.showUI(__html__, { width: 340, height: 620, themeColors: true });
+
+// ============================================================================
+// Types & Interfaces
+// ============================================================================
+
+interface Point2D {
+  x: number;
+  y: number;
+}
+
+interface CubicSegment {
+  p0: Point2D;
+  p1: Point2D;
+  p2: Point2D;
+  p3: Point2D;
+  isLine: boolean;
+  length: number;
+  cumStart: number;
+  cumEnd: number;
+  lutT: number[];
+  lutS: number[];
+}
+
+interface SampledPath {
+  segments: CubicSegment[];
+  totalLength: number;
+  isClosed: boolean;
+}
+
+interface PathSample {
+  x: number;
+  y: number;
+  angleDeg: number;
+}
+
+interface NodeSummary {
+  id: string;
+  name: string;
+  type: string;
+}
+
+interface RepeaterSupport {
+  fills: boolean;
+  strokes: boolean;
+  strokeWeight: boolean;
+}
+
+interface GenerateConfig {
+  pathId: string;
+  repeaterId: string;
+  // Repetition & Spacing
+  repeatMode: 'fixed' | 'autofill';
+  count: number;
+  autoDistribute: boolean;
+  spacing: number;
+  spacingProgEnabled: boolean;
+  spacingProgValue: number;
+  spacingProgUnit: 'px' | '%';
+  // Rotation
+  followCurve: boolean;
+  incrementalRotation: number;
+  // Size / Scale
+  scaleEnabled: boolean;
+  scaleMode: 'startEnd' | 'step';
+  scaleUnit: '%' | 'px';
+  lockAspectRatio: boolean;
+  scaleStartX: number;
+  scaleStartY: number;
+  scaleEndX: number;
+  scaleEndY: number;
+  scaleStepX: number;
+  scaleStepY: number;
+  // Progressive Appearance
+  fillEnabled: boolean;
+  fillStart: string;
+  fillEnd: string;
+  strokeColorEnabled: boolean;
+  strokeStart: string;
+  strokeEnd: string;
+  strokeWeightEnabled: boolean;
+  strokeWeightMode: 'startEnd' | 'step';
+  strokeWeightUnit: 'px' | '%';
+  strokeWeightStart: number;
+  strokeWeightEnd: number;
+  strokeWeightStep: number;
+  // Offset
+  offsetX: number;
+  offsetY: number;
+  offsetUnit: 'px' | '%';
+  // Visibility
+  keepPathVisible: boolean;
+}
+
+// ============================================================================
+// Geometry & Arc-Length Sampling
+// ============================================================================
+
+const SAMPLES_PER_SEGMENT = 80;
+const MAX_AUTOFILL_ITEMS = 500;
+
+function transformPoint(t: Transform, p: Point2D): Point2D {
+  return {
+    x: t[0][0] * p.x + t[0][1] * p.y + t[0][2],
+    y: t[1][0] * p.x + t[1][1] * p.y + t[1][2],
+  };
+}
+
+function transformVector(t: Transform, v: Point2D): Point2D {
+  return {
+    x: t[0][0] * v.x + t[0][1] * v.y,
+    y: t[1][0] * v.x + t[1][1] * v.y,
+  };
+}
+
+function evalCubic(p0: Point2D, p1: Point2D, p2: Point2D, p3: Point2D, t: number): Point2D {
+  const u = 1 - t;
+  const tt = t * t;
+  const uu = u * u;
+  const uuu = uu * u;
+  const ttt = tt * t;
+  return {
+    x: uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x,
+    y: uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y,
+  };
+}
+
+function evalCubicDerivative(p0: Point2D, p1: Point2D, p2: Point2D, p3: Point2D, t: number): Point2D {
+  const u = 1 - t;
+  return {
+    x:
+      3 * u * u * (p1.x - p0.x) +
+      6 * u * t * (p2.x - p1.x) +
+      3 * t * t * (p3.x - p2.x),
+    y:
+      3 * u * u * (p1.y - p0.y) +
+      6 * u * t * (p2.y - p1.y) +
+      3 * t * t * (p3.y - p2.y),
+  };
+}
+
+function buildCubicSegment(
+  p0: Point2D,
+  p1: Point2D,
+  p2: Point2D,
+  p3: Point2D,
+  cumStart: number
+): CubicSegment {
+  const isLine =
+    Math.abs(p1.x - p0.x) < 1e-6 &&
+    Math.abs(p1.y - p0.y) < 1e-6 &&
+    Math.abs(p2.x - p3.x) < 1e-6 &&
+    Math.abs(p2.y - p3.y) < 1e-6;
+
+  if (isLine) {
+    const length = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+    return {
+      p0,
+      p1,
+      p2,
+      p3,
+      isLine: true,
+      length,
+      cumStart,
+      cumEnd: cumStart + length,
+      lutT: [0, 1],
+      lutS: [0, length],
+    };
+  }
+
+  const lutT: number[] = new Array(SAMPLES_PER_SEGMENT + 1);
+  const lutS: number[] = new Array(SAMPLES_PER_SEGMENT + 1);
+  lutT[0] = 0;
+  lutS[0] = 0;
+
+  let prev = p0;
+  let acc = 0;
+  for (let i = 1; i <= SAMPLES_PER_SEGMENT; i++) {
+    const t = i / SAMPLES_PER_SEGMENT;
+    const pt = evalCubic(p0, p1, p2, p3, t);
+    acc += Math.hypot(pt.x - prev.x, pt.y - prev.y);
+    lutT[i] = t;
+    lutS[i] = acc;
+    prev = pt;
+  }
+
+  return {
+    p0,
+    p1,
+    p2,
+    p3,
+    isLine: false,
+    length: acc,
+    cumStart,
+    cumEnd: cumStart + acc,
+    lutT,
+    lutS,
+  };
+}
+
+function buildSampledPath(pathNode: VectorNode): SampledPath {
+  const net = pathNode.vectorNetwork;
+  const verts = net.vertices;
+  const rawSegs = net.segments;
+  const absT = pathNode.absoluteTransform;
+
+  if (!rawSegs || rawSegs.length === 0) {
+    return { segments: [], totalLength: 0, isClosed: false };
+  }
+
+  // Build adjacency list to traverse connected segments in order
+  const adj = new Map<number, number[]>();
+  for (let i = 0; i < rawSegs.length; i++) {
+    const s = rawSegs[i];
+    if (!adj.has(s.start)) adj.set(s.start, []);
+    if (!adj.has(s.end)) adj.set(s.end, []);
+    adj.get(s.start)!.push(i);
+    adj.get(s.end)!.push(i);
+  }
+
+  const used = new Array<boolean>(rawSegs.length).fill(false);
+  const orderedSegs: Array<{ seg: VectorSegment; reversed: boolean }> = [];
+
+  function findStartVertex(): number {
+    for (const [vIdx, segIndices] of adj.entries()) {
+      const unusedCount = segIndices.filter((idx) => !used[idx]).length;
+      if (unusedCount === 1) return vIdx;
+    }
+    for (let i = 0; i < rawSegs.length; i++) {
+      if (!used[i]) return rawSegs[i].start;
+    }
+    return 0;
+  }
+
+  let remaining = rawSegs.length;
+  let firstSubpathStart = -1;
+  let lastSubpathEnd = -1;
+  let subpathCount = 0;
+
+  while (remaining > 0) {
+    let currV = findStartVertex();
+    subpathCount++;
+    if (subpathCount === 1) firstSubpathStart = currV;
+
+    while (true) {
+      const candidates = adj.get(currV) || [];
+      const nextIdx = candidates.find((idx) => !used[idx]);
+      if (nextIdx === undefined) break;
+
+      used[nextIdx] = true;
+      remaining--;
+      const seg = rawSegs[nextIdx];
+      const reversed = seg.start !== currV;
+      orderedSegs.push({ seg, reversed });
+      currV = reversed ? seg.start : seg.end;
+      lastSubpathEnd = currV;
+    }
+  }
+
+  const segments: CubicSegment[] = [];
+  let cumLength = 0;
+
+  for (const { seg, reversed } of orderedSegs) {
+    const vStart = verts[reversed ? seg.end : seg.start];
+    const vEnd = verts[reversed ? seg.start : seg.end];
+    const tStart = reversed ? seg.tangentEnd : seg.tangentStart;
+    const tEnd = reversed ? seg.tangentStart : seg.tangentEnd;
+
+    const p0 = transformPoint(absT, vStart);
+    const p3 = transformPoint(absT, vEnd);
+    const d1 = transformVector(absT, tStart || { x: 0, y: 0 });
+    const d2 = transformVector(absT, tEnd || { x: 0, y: 0 });
+    const p1 = { x: p0.x + d1.x, y: p0.y + d1.y };
+    const p2 = { x: p3.x + d2.x, y: p3.y + d2.y };
+
+    const cubic = buildCubicSegment(p0, p1, p2, p3, cumLength);
+    if (cubic.length > 1e-6) {
+      segments.push(cubic);
+      cumLength = cubic.cumEnd;
+    }
+  }
+
+  const isClosed = subpathCount === 1 && firstSubpathStart === lastSubpathEnd && segments.length > 0;
+  return { segments, totalLength: cumLength, isClosed };
+}
+
+function sampleSegmentAtLocalS(seg: CubicSegment, localS: number): PathSample {
+  const clampedS = Math.max(0, Math.min(seg.length, localS));
+
+  if (seg.isLine) {
+    const t = seg.length > 1e-9 ? clampedS / seg.length : 0;
+    const x = seg.p0.x + (seg.p3.x - seg.p0.x) * t;
+    const y = seg.p0.y + (seg.p3.y - seg.p0.y) * t;
+    const angleDeg = (Math.atan2(seg.p3.y - seg.p0.y, seg.p3.x - seg.p0.x) * 180) / Math.PI;
+    return { x, y, angleDeg };
+  }
+
+  // Binary search in arc-length LUT
+  const lutS = seg.lutS;
+  const lutT = seg.lutT;
+  let lo = 0;
+  let hi = lutS.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (lutS[mid] <= clampedS) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const s0 = lutS[lo];
+  const s1 = lutS[hi];
+  const frac = s1 - s0 > 1e-9 ? (clampedS - s0) / (s1 - s0) : 0;
+  const t = lutT[lo] + (lutT[hi] - lutT[lo]) * frac;
+
+  const pos = evalCubic(seg.p0, seg.p1, seg.p2, seg.p3, t);
+  let deriv = evalCubicDerivative(seg.p0, seg.p1, seg.p2, seg.p3, t);
+
+  // Fallback if derivative is near zero at an endpoint or cusp
+  if (Math.hypot(deriv.x, deriv.y) < 1e-5) {
+    const eps = t < 0.5 ? 1e-3 : -1e-3;
+    deriv = evalCubicDerivative(seg.p0, seg.p1, seg.p2, seg.p3, Math.max(0, Math.min(1, t + eps)));
+  }
+
+  const angleDeg = (Math.atan2(deriv.y, deriv.x) * 180) / Math.PI;
+  return { x: pos.x, y: pos.y, angleDeg };
+}
+
+function samplePathAtDistance(path: SampledPath, s: number): PathSample {
+  if (path.segments.length === 0) {
+    return { x: 0, y: 0, angleDeg: 0 };
+  }
+
+  let targetS = s;
+  if (path.isClosed && path.totalLength > 0) {
+    targetS = ((s % path.totalLength) + path.totalLength) % path.totalLength;
+  } else {
+    targetS = Math.max(0, Math.min(path.totalLength, s));
+  }
+
+  // Binary search segment
+  let lo = 0;
+  let hi = path.segments.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (path.segments[mid].cumEnd < targetS) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const seg = path.segments[lo];
+  return sampleSegmentAtLocalS(seg, targetS - seg.cumStart);
+}
+
+// ============================================================================
+// Color & Node Property Helpers
+// ============================================================================
+
+function hexToRgb(hex: string): RGB {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const num = parseInt(full, 16);
+  return {
+    r: ((num >> 16) & 255) / 255,
+    g: ((num >> 8) & 255) / 255,
+    b: (num & 255) / 255,
+  };
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function lerpRgb(c1: RGB, c2: RGB, t: number): RGB {
+  return {
+    r: lerp(c1.r, c2.r, t),
+    g: lerp(c1.g, c2.g, t),
+    b: lerp(c1.b, c2.b, t),
+  };
+}
+
+function isClonableNode(node: SceneNode): boolean {
+  return typeof (node as unknown as { clone?: () => SceneNode }).clone === 'function';
+}
+
+function getRepeaterSupport(node: SceneNode): RepeaterSupport {
+  return {
+    fills: 'fills' in node,
+    strokes: 'strokes' in node,
+    strokeWeight: 'strokeWeight' in node,
+  };
+}
+
+function resizeNodeSafe(node: SceneNode, width: number, height: number): void {
+  const w = Math.max(0.01, width);
+  const h = Math.max(0.01, height);
+  if ('resizeWithoutConstraints' in node && typeof node.resizeWithoutConstraints === 'function') {
+    node.resizeWithoutConstraints(w, h);
+  } else if ('resize' in node && typeof node.resize === 'function') {
+    node.resize(w, h);
+  }
+}
+
+function getNodeCenterWorld(node: SceneNode): Point2D {
+  const t = node.absoluteTransform;
+  const cx = node.width / 2;
+  const cy = node.height / 2;
+  return {
+    x: t[0][0] * cx + t[0][1] * cy + t[0][2],
+    y: t[1][0] * cx + t[1][1] * cy + t[1][2],
+  };
+}
+
+function moveNodeWorldDelta(node: SceneNode, dxWorld: number, dyWorld: number): void {
+  const parent = node.parent;
+  if (!parent || parent.type === 'PAGE') {
+    node.x += dxWorld;
+    node.y += dyWorld;
+    return;
+  }
+
+  if ('absoluteTransform' in parent) {
+    const pt = parent.absoluteTransform;
+    const det = pt[0][0] * pt[1][1] - pt[0][1] * pt[1][0];
+    if (Math.abs(det) > 1e-8) {
+      const localDx = (pt[1][1] * dxWorld - pt[0][1] * dyWorld) / det;
+      const localDy = (-pt[1][0] * dxWorld + pt[0][0] * dyWorld) / det;
+      node.x += localDx;
+      node.y += localDy;
+      return;
+    }
+  }
+
+  node.x += dxWorld;
+  node.y += dyWorld;
+}
+
+// ============================================================================
+// Selection State & Disambiguation
+// ============================================================================
+
+let assignedPathId: string | null = null;
+let assignedRepeaterId: string | null = null;
+
+function summarizeNode(node: SceneNode): NodeSummary {
+  return {
+    id: node.id,
+    name: node.name,
+    type: node.type,
+  };
+}
+
+function evaluateSelection(): void {
+  const sel = figma.currentPage.selection;
+
+  if (sel.length !== 2) {
+    assignedPathId = null;
+    assignedRepeaterId = null;
+    figma.ui.postMessage({
+      type: 'selection-update',
+      status: 'invalid',
+      message:
+        sel.length === 0
+          ? 'Selecciona 2 elementos: un trazo (Vector) y el elemento a repetir.'
+          : sel.length === 1
+          ? `Solo hay 1 elemento seleccionado (${sel[0].name}). Selecciona 2 elementos.`
+          : `Hay ${sel.length} elementos seleccionados. Selecciona exactamente 2.`,
+      nodes: sel.map(summarizeNode),
+      pathId: null,
+      repeaterId: null,
+      pathLength: 0,
+      repeaterSize: { width: 0, height: 0 },
+      repeaterSupport: { fills: false, strokes: false, strokeWeight: false },
+    });
+    return;
+  }
+
+  const [a, b] = sel;
+  const aIsVec = a.type === 'VECTOR';
+  const bIsVec = b.type === 'VECTOR';
+
+  if (!aIsVec && !bIsVec) {
+    assignedPathId = null;
+    assignedRepeaterId = null;
+    figma.ui.postMessage({
+      type: 'selection-update',
+      status: 'invalid',
+      message: 'Ninguno de los 2 elementos seleccionados es un trazo Vector para usar como Path.',
+      nodes: sel.map(summarizeNode),
+      pathId: null,
+      repeaterId: null,
+      pathLength: 0,
+      repeaterSize: { width: 0, height: 0 },
+      repeaterSupport: { fills: false, strokes: false, strokeWeight: false },
+    });
+    return;
+  }
+
+  let pathNode: VectorNode;
+  let repeaterNode: SceneNode;
+  let needsDisambiguation = false;
+
+  if (aIsVec && bIsVec) {
+    needsDisambiguation = true;
+    // Preserve previous manual choice if both IDs are still in the selection
+    if (assignedPathId === b.id && assignedRepeaterId === a.id) {
+      pathNode = b as VectorNode;
+      repeaterNode = a;
+    } else if (assignedPathId === a.id && assignedRepeaterId === b.id) {
+      pathNode = a as VectorNode;
+      repeaterNode = b;
+    } else {
+      // Heuristic: larger bounding box is likely the Path
+      const areaA = a.width * a.height;
+      const areaB = b.width * b.height;
+      if (areaB > areaA) {
+        pathNode = b as VectorNode;
+        repeaterNode = a;
+      } else {
+        pathNode = a as VectorNode;
+        repeaterNode = b;
+      }
+    }
+  } else if (aIsVec) {
+    pathNode = a as VectorNode;
+    repeaterNode = b;
+  } else {
+    pathNode = b as VectorNode;
+    repeaterNode = a;
+  }
+
+  assignedPathId = pathNode.id;
+  assignedRepeaterId = repeaterNode.id;
+
+  const sampled = buildSampledPath(pathNode);
+  if (sampled.segments.length === 0 || sampled.totalLength < 1e-3) {
+    figma.ui.postMessage({
+      type: 'selection-update',
+      status: 'invalid',
+      message: `El Path "${pathNode.name}" no tiene segmentos válidos o su longitud es 0.`,
+      nodes: sel.map(summarizeNode),
+      pathId: pathNode.id,
+      repeaterId: repeaterNode.id,
+      pathLength: 0,
+      repeaterSize: { width: repeaterNode.width, height: repeaterNode.height },
+      repeaterSupport: getRepeaterSupport(repeaterNode),
+    });
+    return;
+  }
+
+  if (!isClonableNode(repeaterNode)) {
+    figma.ui.postMessage({
+      type: 'selection-update',
+      status: 'invalid',
+      message: `El elemento "${repeaterNode.name}" (${repeaterNode.type}) no es clonable.`,
+      nodes: sel.map(summarizeNode),
+      pathId: pathNode.id,
+      repeaterId: repeaterNode.id,
+      pathLength: Math.round(sampled.totalLength * 100) / 100,
+      repeaterSize: { width: repeaterNode.width, height: repeaterNode.height },
+      repeaterSupport: getRepeaterSupport(repeaterNode),
+    });
+    return;
+  }
+
+  figma.ui.postMessage({
+    type: 'selection-update',
+    status: needsDisambiguation ? 'disambiguate' : 'ready',
+    message: needsDisambiguation
+      ? 'Se detectaron 2 vectores. Confirma o intercambia cuál es el Path y cuál el Repeater.'
+      : `Listo: "${repeaterNode.name}" sobre "${pathNode.name}"`,
+    nodes: sel.map(summarizeNode),
+    pathId: pathNode.id,
+    repeaterId: repeaterNode.id,
+    pathLength: Math.round(sampled.totalLength * 100) / 100,
+    isClosed: sampled.isClosed,
+    repeaterSize: {
+      width: Math.round(repeaterNode.width * 100) / 100,
+      height: Math.round(repeaterNode.height * 100) / 100,
+    },
+    repeaterSupport: getRepeaterSupport(repeaterNode),
+  });
+}
+
+// ============================================================================
+// Distance Computation along Path
+// ============================================================================
+
+function computeDistances(path: SampledPath, cfg: GenerateConfig): number[] {
+  const L = path.totalLength;
+  const distances: number[] = [];
+
+  if (cfg.repeatMode === 'autofill') {
+    const baseStep = Math.max(0.5, cfg.spacing);
+    let s = 0;
+    let step = baseStep;
+    let idx = 0;
+    while (s <= L + 0.001 && idx < MAX_AUTOFILL_ITEMS) {
+      distances.push(s);
+      if (cfg.spacingProgEnabled && idx > 0) {
+        if (cfg.spacingProgUnit === 'px') {
+          step = Math.max(0.5, step + cfg.spacingProgValue);
+        } else {
+          step = Math.max(0.5, step * (1 + cfg.spacingProgValue / 100));
+        }
+      }
+      s += step;
+      idx++;
+    }
+    return distances;
+  }
+
+  // Mode A: Fixed count
+  const count = Math.max(1, Math.min(MAX_AUTOFILL_ITEMS, Math.round(cfg.count)));
+  if (count === 1) {
+    distances.push(0);
+    return distances;
+  }
+
+  if (cfg.autoDistribute) {
+    const gapCount = count - 1;
+    if (!cfg.spacingProgEnabled || cfg.spacingProgValue === 0) {
+      const step = L / gapCount;
+      for (let i = 0; i < count; i++) {
+        distances.push(i * step);
+      }
+      return distances;
+    }
+
+    // Distribute end-to-end respecting progressive spacing weights
+    const weights: number[] = [];
+    let w = 1;
+    for (let i = 0; i < gapCount; i++) {
+      weights.push(Math.max(0.05, w));
+      if (cfg.spacingProgUnit === '%') {
+        w = Math.max(0.05, w * (1 + cfg.spacingProgValue / 100));
+      } else {
+        // Normalize px progression relative to average gap
+        const avgGap = L / gapCount;
+        const deltaRatio = avgGap > 0 ? cfg.spacingProgValue / avgGap : 0;
+        w = Math.max(0.05, w + deltaRatio);
+      }
+    }
+    const weightSum = weights.reduce((acc, val) => acc + val, 0);
+    let s = 0;
+    distances.push(0);
+    for (let i = 0; i < gapCount; i++) {
+      s += (weights[i] / weightSum) * L;
+      distances.push(s);
+    }
+    return distances;
+  }
+
+  // Fixed count + fixed spacing
+  let s = 0;
+  let step = Math.max(0, cfg.spacing);
+  for (let i = 0; i < count; i++) {
+    if (!path.isClosed && s > L + 0.001) {
+      break;
+    }
+    distances.push(s);
+    if (cfg.spacingProgEnabled && i > 0) {
+      if (cfg.spacingProgUnit === 'px') {
+        step = Math.max(0, step + cfg.spacingProgValue);
+      } else {
+        step = Math.max(0, step * (1 + cfg.spacingProgValue / 100));
+      }
+    }
+    s += step;
+  }
+
+  return distances;
+}
+
+// ============================================================================
+// Generation Pipeline
+// ============================================================================
+
+async function generateRepeater(cfg: GenerateConfig): Promise<void> {
+  const pathRaw = await figma.getNodeByIdAsync(cfg.pathId);
+  const repeaterRaw = await figma.getNodeByIdAsync(cfg.repeaterId);
+
+  if (!pathRaw || pathRaw.type !== 'VECTOR') {
+    figma.notify('Error: El Path seleccionado no es un nodo Vector válido.', { error: true });
+    return;
+  }
+  if (!repeaterRaw || repeaterRaw.type === 'DOCUMENT' || repeaterRaw.type === 'PAGE') {
+    figma.notify('Error: El elemento Repeater no es válido.', { error: true });
+    return;
+  }
+
+  const pathNode = pathRaw as VectorNode;
+  const repeaterNode = repeaterRaw as SceneNode;
+
+  if (!isClonableNode(repeaterNode)) {
+    figma.notify(`Error: "${repeaterNode.name}" no se puede clonar.`, { error: true });
+    return;
+  }
+
+  const sampledPath = buildSampledPath(pathNode);
+  if (sampledPath.segments.length === 0 || sampledPath.totalLength < 1e-3) {
+    figma.notify('Error: El Path no tiene segmentos o su longitud es 0.', { error: true });
+    return;
+  }
+
+  const distances = computeDistances(sampledPath, cfg);
+  if (distances.length === 0) {
+    figma.notify('No se pudo generar ningún elemento con los parámetros actuales.', { error: true });
+    return;
+  }
+
+  const baseW = repeaterNode.width;
+  const baseH = repeaterNode.height;
+  const aspectRatio = baseW > 1e-6 ? baseH / baseW : 1;
+
+  const fillStartRgb = hexToRgb(cfg.fillStart);
+  const fillEndRgb = hexToRgb(cfg.fillEnd);
+  const strokeStartRgb = hexToRgb(cfg.strokeStart);
+  const strokeEndRgb = hexToRgb(cfg.strokeEnd);
+
+  let baseStrokeWeight = 1;
+  if ('strokeWeight' in repeaterNode && repeaterNode.strokeWeight !== figma.mixed) {
+    baseStrokeWeight = repeaterNode.strokeWeight;
+  }
+
+  // Determine target container for generated clones
+  const targetParent: BaseNode & ChildrenMixin =
+    pathNode.parent && 'appendChild' in pathNode.parent && pathNode.parent.type !== 'INSTANCE'
+      ? (pathNode.parent as BaseNode & ChildrenMixin)
+      : figma.currentPage;
+
+  const clones: SceneNode[] = [];
+  const total = distances.length;
+
+  for (let i = 0; i < total; i++) {
+    const t = total > 1 ? i / (total - 1) : 0;
+    const sample = samplePathAtDistance(sampledPath, distances[i]);
+
+    const clone = repeaterNode.clone();
+    targetParent.appendChild(clone);
+
+    // 1. Size / Scale
+    if (cfg.scaleEnabled) {
+      let targetW = baseW;
+      let targetH = baseH;
+
+      if (cfg.scaleMode === 'startEnd') {
+        const valX = lerp(cfg.scaleStartX, cfg.scaleEndX, t);
+        const valY = cfg.lockAspectRatio ? valX : lerp(cfg.scaleStartY, cfg.scaleEndY, t);
+
+        if (cfg.scaleUnit === '%') {
+          targetW = baseW * (valX / 100);
+          targetH = cfg.lockAspectRatio ? targetW * aspectRatio : baseH * (valY / 100);
+        } else {
+          targetW = valX;
+          targetH = cfg.lockAspectRatio ? targetW * aspectRatio : valY;
+        }
+      } else {
+        // Step variation
+        if (cfg.scaleUnit === '%') {
+          targetW = baseW * Math.pow(1 + cfg.scaleStepX / 100, i);
+          targetH = cfg.lockAspectRatio
+            ? targetW * aspectRatio
+            : baseH * Math.pow(1 + cfg.scaleStepY / 100, i);
+        } else {
+          targetW = baseW + i * cfg.scaleStepX;
+          targetH = cfg.lockAspectRatio
+            ? targetW * aspectRatio
+            : baseH + i * cfg.scaleStepY;
+        }
+      }
+
+      resizeNodeSafe(clone, targetW, targetH);
+    }
+
+    // 2. Rotation (Figma rotation is CCW in degrees; curve tangent angleDeg is CW in screen coords)
+    if ('rotation' in clone) {
+      const baseAngle = cfg.followCurve ? -sample.angleDeg : 0;
+      const incAngle = -i * cfg.incrementalRotation;
+      clone.rotation = baseAngle + incAngle;
+    }
+
+    // 3. Position + Offset (align clone center to curve point + offset)
+    const offsetXPx = cfg.offsetUnit === '%' ? (cfg.offsetX / 100) * baseW : cfg.offsetX;
+    const offsetYPx = cfg.offsetUnit === '%' ? (cfg.offsetY / 100) * baseH : cfg.offsetY;
+    const targetX = sample.x + offsetXPx;
+    const targetY = sample.y + offsetYPx;
+
+    const currentCenter = getNodeCenterWorld(clone);
+    moveNodeWorldDelta(clone, targetX - currentCenter.x, targetY - currentCenter.y);
+
+    // 4. Progressive Appearance
+    if (cfg.fillEnabled && 'fills' in clone) {
+      const rgb = lerpRgb(fillStartRgb, fillEndRgb, t);
+      clone.fills = [{ type: 'SOLID', color: rgb }];
+    }
+
+    if (cfg.strokeColorEnabled && 'strokes' in clone) {
+      const rgb = lerpRgb(strokeStartRgb, strokeEndRgb, t);
+      clone.strokes = [{ type: 'SOLID', color: rgb }];
+      if ('strokeWeight' in clone && clone.strokeWeight === 0 && !cfg.strokeWeightEnabled) {
+        clone.strokeWeight = 1;
+      }
+    }
+
+    if (cfg.strokeWeightEnabled && 'strokeWeight' in clone) {
+      let weight = baseStrokeWeight;
+      if (cfg.strokeWeightMode === 'startEnd') {
+        if (cfg.strokeWeightUnit === 'px') {
+          weight = lerp(cfg.strokeWeightStart, cfg.strokeWeightEnd, t);
+        } else {
+          const pct = lerp(cfg.strokeWeightStart, cfg.strokeWeightEnd, t);
+          weight = baseStrokeWeight * (pct / 100);
+        }
+      } else {
+        if (cfg.strokeWeightUnit === 'px') {
+          weight = baseStrokeWeight + i * cfg.strokeWeightStep;
+        } else {
+          weight = baseStrokeWeight * Math.pow(1 + cfg.strokeWeightStep / 100, i);
+        }
+      }
+      clone.strokeWeight = Math.max(0, weight);
+    }
+
+    clones.push(clone);
+  }
+
+  // Group generated elements for clean layer management and single-step undo
+  const group = figma.group(clones, targetParent);
+  group.name = `PathFlow Repeater (${clones.length})`;
+
+  // Path visibility
+  pathNode.visible = cfg.keepPathVisible;
+
+  figma.currentPage.selection = [group];
+  figma.notify(`✓ Generados ${clones.length} elementos sobre "${pathNode.name}".`);
+}
+
+// ============================================================================
+// Event Listeners
+// ============================================================================
+
+figma.on('selectionchange', () => {
+  evaluateSelection();
+});
+
+figma.ui.onmessage = async (msg: {
+  type: string;
+  pathId?: string;
+  repeaterId?: string;
+  config?: GenerateConfig;
+}) => {
+  if (msg.type === 'init') {
+    evaluateSelection();
+    return;
+  }
+
+  if (msg.type === 'swap-roles' && assignedPathId && assignedRepeaterId) {
+    const tmp = assignedPathId;
+    assignedPathId = assignedRepeaterId;
+    assignedRepeaterId = tmp;
+    evaluateSelection();
+    return;
+  }
+
+  if (msg.type === 'set-roles' && msg.pathId && msg.repeaterId) {
+    assignedPathId = msg.pathId;
+    assignedRepeaterId = msg.repeaterId;
+    evaluateSelection();
+    return;
+  }
+
+  if (msg.type === 'generate' && msg.config) {
+    try {
+      await generateRepeater(msg.config);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      figma.notify(`Error al generar: ${message}`, { error: true });
+    }
+  }
+};

@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>PathFlow Repeater</title>
+  <style>
+    :root {
+      --bg: var(--figma-color-bg, #ffffff);
+      --bg-sec: var(--figma-color-bg-secondary, #f5f5f5);
+      --bg-hover: var(--figma-color-bg-hover, #ebebeb);
+      --text: var(--figma-color-text, #1e1e1e);
+      --text-sec: var(--figma-color-text-secondary, #6b6b6b);
+      --border: var(--figma-color-border, #e2e2e2);
+      --brand: var(--figma-color-bg-brand, #0d99ff);
+      --brand-hover: var(--figma-color-bg-brand-hover, #007be5);
+      --brand-text: var(--figma-color-text-onbrand, #ffffff);
+      --danger: var(--figma-color-text-danger, #f24822);
+      --success: var(--figma-color-text-success, #14ae5c);
+      --warning: #d97706;
+      --radius: 6px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 11px;
+      color: var(--text);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    .scroll-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* Status Card */
+    .status-card {
+      background: var(--bg-sec);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .status-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+
+    .badge-ready { background: rgba(20, 174, 92, 0.14); color: var(--success); }
+    .badge-warn { background: rgba(217, 119, 6, 0.14); color: var(--warning); }
+    .badge-err { background: rgba(242, 72, 34, 0.14); color: var(--danger); }
+
+    .meta-pill {
+      font-size: 10px;
+      color: var(--text-sec);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .status-msg {
+      color: var(--text-sec);
+      line-height: 1.35;
+    }
+
+    /* Disambiguation */
+    .disambig-box {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+
+    .disambig-box.visible {
+      display: flex;
+    }
+
+    .disambig-row {
+      display: grid;
+      grid-template-columns: 56px 1fr;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .disambig-label {
+      font-weight: 600;
+      color: var(--text-sec);
+    }
+
+    /* Sections */
+    .section {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .section-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      flex: 1;
+    }
+
+    .field label {
+      font-size: 10px;
+      color: var(--text-sec);
+    }
+
+    input[type="number"],
+    select {
+      width: 100%;
+      height: 26px;
+      padding: 0 6px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 11px;
+      outline: none;
+    }
+
+    input[type="number"]:focus,
+    select:focus {
+      border-color: var(--brand);
+    }
+
+    input[type="number"]:disabled,
+    select:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    input[type="color"] {
+      width: 28px;
+      height: 24px;
+      padding: 1px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg);
+      cursor: pointer;
+    }
+
+    /* Segmented Tabs */
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--bg-sec);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-sec);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 4px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .seg-btn.active {
+      background: var(--bg);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Checkboxes */
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .check-row input[type="checkbox"] {
+      accent-color: var(--brand);
+      cursor: pointer;
+    }
+
+    .sub-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding-left: 8px;
+      border-left: 2px solid var(--border);
+    }
+
+    .sub-panel.hidden {
+      display: none;
+    }
+
+    .btn-secondary {
+      height: 24px;
+      padding: 0 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .btn-secondary:hover {
+      background: var(--bg-hover);
+    }
+
+    /* Footer */
+    .footer {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .btn-primary {
+      width: 100%;
+      height: 32px;
+      border: none;
+      border-radius: var(--radius);
+      background: var(--brand);
+      color: var(--brand-text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--brand-hover);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .hint {
+      font-size: 10px;
+      color: var(--text-sec);
+    }
+
+    .inline-unit {
+      display: grid;
+      grid-template-columns: 1fr 54px;
+      gap: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="scroll-area">
+    <!-- 1. Selección y desambiguación -->
+    <div class="status-card">
+      <div class="status-header">
+        <span id="statusBadge" class="badge badge-err">Sin selección</span>
+        <span id="metaInfo" class="meta-pill"></span>
+      </div>
+      <div id="statusMsg" class="status-msg">Selecciona un Path (Vector) y un Repeater.</div>
+
+      <div id="disambigBox" class="disambig-box">
+        <div class="disambig-row">
+          <span class="disambig-label">Path:</span>
+          <select id="pathSelect"></select>
+        </div>
+        <div class="disambig-row">
+          <span class="disambig-label">Repeater:</span>
+          <select id="repeaterSelect"></select>
+        </div>
+        <button id="swapBtn" type="button" class="btn-secondary">⇄ Intercambiar Path / Repeater</button>
+      </div>
+    </div>
+
+    <!-- 2. Repetición y espaciado -->
+    <div class="section">
+      <div class="section-title">
+        <span>Repetición y espaciado</span>
+      </div>
+
+      <div class="segmented">
+        <button id="modeFixedBtn" type="button" class="seg-btn active">Cantidad fija</button>
+        <button id="modeAutofillBtn" type="button" class="seg-btn">Auto-rellenar path</button>
+      </div>
+
+      <div id="fixedModePanel" class="grid-2">
+        <div class="field">
+          <label for="repeatCount">Cantidad</label>
+          <input id="repeatCount" type="number" min="1" max="500" step="1" value="10" />
+        </div>
+        <div class="field">
+          <label for="repeatSpacing">Espaciado (px)</label>
+          <input id="repeatSpacing" type="number" min="0" step="1" value="40" />
+        </div>
+      </div>
+
+      <label id="autoDistributeRow" class="check-row">
+        <input id="autoDistribute" type="checkbox" checked />
+        <span>Distribuir de extremo a extremo del path</span>
+      </label>
+
+      <label class="check-row">
+        <input id="spacingProgEnabled" type="checkbox" />
+        <span>Progresión de espaciado por paso</span>
+      </label>
+
+      <div id="spacingProgPanel" class="sub-panel hidden">
+        <div class="field">
+          <label for="spacingProgValue">Variación por paso (+ aumenta, − disminuye)</label>
+          <div class="inline-unit">
+            <input id="spacingProgValue" type="number" step="1" value="5" />
+            <select id="spacingProgUnit">
+              <option value="px">px</option>
+              <option value="%">%</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. Rotación -->
+    <div class="section">
+      <div class="section-title"><span>Rotación</span></div>
+      <label class="check-row">
+        <input id="followCurve" type="checkbox" checked />
+        <span>Seguir rotación de la curva (tangente)</span>
+      </label>
+      <div class="field">
+        <label for="incrementalRotation">Rotación incremental por repetición (°)</label>
+        <input id="incrementalRotation" type="number" step="1" value="0" />
+      </div>
+    </div>
+
+    <!-- 4. Tamaño / Escala -->
+    <div class="section">
+      <div class="section-title">
+        <label class="check-row">
+          <input id="scaleEnabled" type="checkbox" />
+          <span>Tamaño / Escala progresiva</span>
+        </label>
+      </div>
+
+      <div id="scalePanel" class="sub-panel hidden">
+        <div class="grid-2">
+          <div class="field">
+            <label for="scaleMode">Modo</label>
+            <select id="scaleMode">
+              <option value="startEnd">Inicio → Fin</option>
+              <option value="step">Variación por paso</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="scaleUnit">Unidad</label>
+            <select id="scaleUnit">
+              <option value="%">%</option>
+              <option value="px">px</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="check-row">
+          <input id="lockAspectRatio" type="checkbox" checked />
+          <span>Bloquear proporción (Lock Aspect Ratio)</span>
+        </label>
+
+        <div id="scaleStartEndFields" class="grid-2">
+          <div class="field">
+            <label for="scaleStartX">Inicio X</label>
+            <input id="scaleStartX" type="number" step="1" value="100" />
+          </div>
+          <div class="field">
+            <label for="scaleStartY">Inicio Y</label>
+            <input id="scaleStartY" type="number" step="1" value="100" />
+          </div>
+          <div class="field">
+            <label for="scaleEndX">Fin X</label>
+            <input id="scaleEndX" type="number" step="1" value="50" />
+          </div>
+          <div class="field">
+            <label for="scaleEndY">Fin Y</label>
+            <input id="scaleEndY" type="number" step="1" value="50" />
+          </div>
+        </div>
+
+        <div id="scaleStepFields" class="grid-2" style="display: none;">
+          <div class="field">
+            <label for="scaleStepX">Paso X</label>
+            <input id="scaleStepX" type="number" step="1" value="-5" />
+          </div>
+          <div class="field">
+            <label for="scaleStepY">Paso Y</label>
+            <input id="scaleStepY" type="number" step="1" value="-5" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. Apariencia progresiva -->
+    <div class="section">
+      <div class="section-title"><span>Apariencia progresiva</span></div>
+
+      <label class="check-row">
+        <input id="fillEnabled" type="checkbox" />
+        <span>Interpolar color de relleno (fills)</span>
+      </label>
+      <div id="fillPanel" class="sub-panel hidden">
+        <div class="row">
+          <span class="hint">Inicio</span>
+          <input id="fillStart" type="color" value="#0d99ff" />
+          <span class="hint" style="margin-left: 8px;">Fin</span>
+          <input id="fillEnd" type="color" value="#ff3b30" />
+        </div>
+      </div>
+
+      <label class="check-row">
+        <input id="strokeColorEnabled" type="checkbox" />
+        <span>Interpolar color de línea (strokes)</span>
+      </label>
+      <div id="strokeColorPanel" class="sub-panel hidden">
+        <div class="row">
+          <span class="hint">Inicio</span>
+          <input id="strokeStart" type="color" value="#1e1e1e" />
+          <span class="hint" style="margin-left: 8px;">Fin</span>
+          <input id="strokeEnd" type="color" value="#14ae5c" />
+        </div>
+      </div>
+
+      <label class="check-row">
+        <input id="strokeWeightEnabled" type="checkbox" />
+        <span>Progresión de grosor (strokeWeight)</span>
+      </label>
+      <div id="strokeWeightPanel" class="sub-panel hidden">
+        <div class="grid-2">
+          <div class="field">
+            <label for="strokeWeightMode">Modo</label>
+            <select id="strokeWeightMode">
+              <option value="startEnd">Inicio → Fin</option>
+              <option value="step">Por paso</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="strokeWeightUnit">Unidad</label>
+            <select id="strokeWeightUnit">
+              <option value="px">px</option>
+              <option value="%">%</option>
+            </select>
+          </div>
+        </div>
+        <div id="swStartEndFields" class="grid-2">
+          <div class="field">
+            <label for="strokeWeightStart">Inicio</label>
+            <input id="strokeWeightStart" type="number" min="0" step="0.5" value="1" />
+          </div>
+          <div class="field">
+            <label for="strokeWeightEnd">Fin</label>
+            <input id="strokeWeightEnd" type="number" min="0" step="0.5" value="6" />
+          </div>
+        </div>
+        <div id="swStepFields" class="field" style="display: none;">
+          <label for="strokeWeightStep">Variación por paso</label>
+          <input id="strokeWeightStep" type="number" step="0.5" value="1" />
+        </div>
+      </div>
+    </div>
+
+    <!-- 6. Desplazamiento (Offset) -->
+    <div class="section">
+      <div class="section-title">
+        <span>Desplazamiento (Offset)</span>
+        <select id="offsetUnit" style="width: 54px; height: 22px;">
+          <option value="px">px</option>
+          <option value="%">%</option>
+        </select>
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label for="offsetX">Offset X</label>
+          <input id="offsetX" type="number" step="1" value="0" />
+        </div>
+        <div class="field">
+          <label for="offsetY">Offset Y</label>
+          <input id="offsetY" type="number" step="1" value="0" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. Visibilidad del Path y botón Generar -->
+  <div class="footer">
+    <label class="check-row">
+      <input id="keepPathVisible" type="checkbox" checked />
+      <span>Conservar el path visible al generar</span>
+    </label>
+    <button id="generateBtn" type="button" class="btn-primary" disabled>Generar Repetición</button>
+  </div>
+
+  <script>
+    const state = {
+      status: 'invalid',
+      pathId: null,
+      repeaterId: null,
+      nodes: [],
+      repeaterSize: { width: 100, height: 100 },
+      repeatMode: 'fixed',
+    };
+
+    const el = (id) => document.getElementById(id);
+
+    // Elements
+    const statusBadge = el('statusBadge');
+    const metaInfo = el('metaInfo');
+    const statusMsg = el('statusMsg');
+    const disambigBox = el('disambigBox');
+    const pathSelect = el('pathSelect');
+    const repeaterSelect = el('repeaterSelect');
+    const swapBtn = el('swapBtn');
+    const generateBtn = el('generateBtn');
+
+    const modeFixedBtn = el('modeFixedBtn');
+    const modeAutofillBtn = el('modeAutofillBtn');
+    const repeatCount = el('repeatCount');
+    const repeatSpacing = el('repeatSpacing');
+    const autoDistributeRow = el('autoDistributeRow');
+    const autoDistribute = el('autoDistribute');
+
+    const spacingProgEnabled = el('spacingProgEnabled');
+    const spacingProgPanel = el('spacingProgPanel');
+
+    const scaleEnabled = el('scaleEnabled');
+    const scalePanel = el('scalePanel');
+    const scaleMode = el('scaleMode');
+    const scaleUnit = el('scaleUnit');
+    const lockAspectRatio = el('lockAspectRatio');
+    const scaleStartEndFields = el('scaleStartEndFields');
+    const scaleStepFields = el('scaleStepFields');
+    const scaleStartX = el('scaleStartX');
+    const scaleStartY = el('scaleStartY');
+    const scaleEndX = el('scaleEndX');
+    const scaleEndY = el('scaleEndY');
+    const scaleStepX = el('scaleStepX');
+    const scaleStepY = el('scaleStepY');
+
+    const fillEnabled = el('fillEnabled');
+    const fillPanel = el('fillPanel');
+    const strokeColorEnabled = el('strokeColorEnabled');
+    const strokeColorPanel = el('strokeColorPanel');
+    const strokeWeightEnabled = el('strokeWeightEnabled');
+    const strokeWeightPanel = el('strokeWeightPanel');
+    const strokeWeightMode = el('strokeWeightMode');
+    const swStartEndFields = el('swStartEndFields');
+    const swStepFields = el('swStepFields');
+
+    function syncRepeatUI() {
+      const isFixed = state.repeatMode === 'fixed';
+      modeFixedBtn.classList.toggle('active', isFixed);
+      modeAutofillBtn.classList.toggle('active', !isFixed);
+      repeatCount.disabled = !isFixed;
+      autoDistributeRow.style.display = isFixed ? 'flex' : 'none';
+      repeatSpacing.disabled = isFixed && autoDistribute.checked;
+    }
+
+    modeFixedBtn.addEventListener('click', () => {
+      state.repeatMode = 'fixed';
+      syncRepeatUI();
+    });
+
+    modeAutofillBtn.addEventListener('click', () => {
+      state.repeatMode = 'autofill';
+      syncRepeatUI();
+    });
+
+    autoDistribute.addEventListener('change', syncRepeatUI);
+
+    spacingProgEnabled.addEventListener('change', () => {
+      spacingProgPanel.classList.toggle('hidden', !spacingProgEnabled.checked);
+    });
+
+    scaleEnabled.addEventListener('change', () => {
+      scalePanel.classList.toggle('hidden', !scaleEnabled.checked);
+    });
+
+    function syncScaleModeUI() {
+      const isStartEnd = scaleMode.value === 'startEnd';
+      scaleStartEndFields.style.display = isStartEnd ? 'grid' : 'none';
+      scaleStepFields.style.display = isStartEnd ? 'none' : 'grid';
+      syncAspectInputs();
+    }
+
+    function syncAspectInputs() {
+      const locked = lockAspectRatio.checked;
+      scaleStartY.disabled = locked;
+      scaleEndY.disabled = locked;
+      scaleStepY.disabled = locked;
+
+      if (locked) {
+        const ratio =
+          state.repeaterSize.width > 0
+            ? state.repeaterSize.height / state.repeaterSize.width
+            : 1;
+        if (scaleUnit.value === '%') {
+          scaleStartY.value = scaleStartX.value;
+          scaleEndY.value = scaleEndX.value;
+          scaleStepY.value = scaleStepX.value;
+        } else {
+          scaleStartY.value = String(Math.round(Number(scaleStartX.value) * ratio * 100) / 100);
+          scaleEndY.value = String(Math.round(Number(scaleEndX.value) * ratio * 100) / 100);
+          scaleStepY.value = String(Math.round(Number(scaleStepX.value) * ratio * 100) / 100);
+        }
+      }
+    }
+
+    scaleMode.addEventListener('change', syncScaleModeUI);
+    scaleUnit.addEventListener('change', () => {
+      if (scaleUnit.value === 'px' && state.repeaterSize.width > 0) {
+        scaleStartX.value = String(Math.round(state.repeaterSize.width));
+        scaleStartY.value = String(Math.round(state.repeaterSize.height));
+        scaleEndX.value = String(Math.max(1, Math.round(state.repeaterSize.width * 0.5)));
+        scaleEndY.value = String(Math.max(1, Math.round(state.repeaterSize.height * 0.5)));
+      } else if (scaleUnit.value === '%') {
+        scaleStartX.value = '100';
+        scaleStartY.value = '100';
+        scaleEndX.value = '50';
+        scaleEndY.value = '50';
+      }
+      syncAspectInputs();
+    });
+
+    lockAspectRatio.addEventListener('change', syncAspectInputs);
+    scaleStartX.addEventListener('input', syncAspectInputs);
+    scaleEndX.addEventListener('input', syncAspectInputs);
+    scaleStepX.addEventListener('input', syncAspectInputs);
+
+    fillEnabled.addEventListener('change', () => {
+      fillPanel.classList.toggle('hidden', !fillEnabled.checked);
+    });
+
+    strokeColorEnabled.addEventListener('change', () => {
+      strokeColorPanel.classList.toggle('hidden', !strokeColorEnabled.checked);
+    });
+
+    strokeWeightEnabled.addEventListener('change', () => {
+      strokeWeightPanel.classList.toggle('hidden', !strokeWeightEnabled.checked);
+    });
+
+    strokeWeightMode.addEventListener('change', () => {
+      const isStartEnd = strokeWeightMode.value === 'startEnd';
+      swStartEndFields.style.display = isStartEnd ? 'grid' : 'none';
+      swStepFields.style.display = isStartEnd ? 'none' : 'flex';
+    });
+
+    // Disambiguation controls
+    swapBtn.addEventListener('click', () => {
+      parent.postMessage({ pluginMessage: { type: 'swap-roles' } }, '*');
+    });
+
+    pathSelect.addEventListener('change', () => {
+      const newPathId = pathSelect.value;
+      const other = state.nodes.find((n) => n.id !== newPathId);
+      if (other) {
+        parent.postMessage(
+          { pluginMessage: { type: 'set-roles', pathId: newPathId, repeaterId: other.id } },
+          '*'
+        );
+      }
+    });
+
+    repeaterSelect.addEventListener('change', () => {
+      const newRepId = repeaterSelect.value;
+      const other = state.nodes.find((n) => n.id !== newRepId);
+      if (other) {
+        parent.postMessage(
+          { pluginMessage: { type: 'set-roles', pathId: other.id, repeaterId: newRepId } },
+          '*'
+        );
+      }
+    });
+
+    // Generate
+    generateBtn.addEventListener('click', () => {
+      if (!state.pathId || !state.repeaterId) return;
+
+      const config = {
+        pathId: state.pathId,
+        repeaterId: state.repeaterId,
+        repeatMode: state.repeatMode,
+        count: Number(repeatCount.value) || 1,
+        autoDistribute: autoDistribute.checked,
+        spacing: Number(repeatSpacing.value) || 0,
+        spacingProgEnabled: spacingProgEnabled.checked,
+        spacingProgValue: Number(el('spacingProgValue').value) || 0,
+        spacingProgUnit: el('spacingProgUnit').value,
+        followCurve: el('followCurve').checked,
+        incrementalRotation: Number(el('incrementalRotation').value) || 0,
+        scaleEnabled: scaleEnabled.checked,
+        scaleMode: scaleMode.value,
+        scaleUnit: scaleUnit.value,
+        lockAspectRatio: lockAspectRatio.checked,
+        scaleStartX: Number(scaleStartX.value) || 0,
+        scaleStartY: Number(scaleStartY.value) || 0,
+        scaleEndX: Number(scaleEndX.value) || 0,
+        scaleEndY: Number(scaleEndY.value) || 0,
+        scaleStepX: Number(scaleStepX.value) || 0,
+        scaleStepY: Number(scaleStepY.value) || 0,
+        fillEnabled: fillEnabled.checked,
+        fillStart: el('fillStart').value,
+        fillEnd: el('fillEnd').value,
+        strokeColorEnabled: strokeColorEnabled.checked,
+        strokeStart: el('strokeStart').value,
+        strokeEnd: el('strokeEnd').value,
+        strokeWeightEnabled: strokeWeightEnabled.checked,
+        strokeWeightMode: strokeWeightMode.value,
+        strokeWeightUnit: el('strokeWeightUnit').value,
+        strokeWeightStart: Number(el('strokeWeightStart').value) || 0,
+        strokeWeightEnd: Number(el('strokeWeightEnd').value) || 0,
+        strokeWeightStep: Number(el('strokeWeightStep').value) || 0,
+        offsetX: Number(el('offsetX').value) || 0,
+        offsetY: Number(el('offsetY').value) || 0,
+        offsetUnit: el('offsetUnit').value,
+        keepPathVisible: el('keepPathVisible').checked,
+      };
+
+      parent.postMessage({ pluginMessage: { type: 'generate', config } }, '*');
+    });
+
+    // Messages from plugin sandbox
+    window.onmessage = (event) => {
+      const msg = event.data.pluginMessage;
+      if (!msg) return;
+
+      if (msg.type === 'selection-update') {
+        state.status = msg.status;
+        state.pathId = msg.pathId;
+        state.repeaterId = msg.repeaterId;
+        state.nodes = msg.nodes || [];
+        state.repeaterSize = msg.repeaterSize || { width: 100, height: 100 };
+
+        statusMsg.textContent = msg.message || '';
+
+        if (msg.status === 'ready') {
+          statusBadge.className = 'badge badge-ready';
+          statusBadge.textContent = 'Listo';
+          generateBtn.disabled = false;
+        } else if (msg.status === 'disambiguate') {
+          statusBadge.className = 'badge badge-warn';
+          statusBadge.textContent = 'Elegir roles';
+          generateBtn.disabled = false;
+        } else {
+          statusBadge.className = 'badge badge-err';
+          statusBadge.textContent = 'Selección inválida';
+          generateBtn.disabled = true;
+        }
+
+        if (msg.pathLength > 0) {
+          metaInfo.textContent = `Path: ${msg.pathLength} px · Rep: ${state.repeaterSize.width}×${state.repeaterSize.height}`;
+        } else {
+          metaInfo.textContent = '';
+        }
+
+        // Populate disambiguation selectors when 2 vectors
+        if (msg.status === 'disambiguate' && state.nodes.length === 2) {
+          disambigBox.classList.add('visible');
+          pathSelect.innerHTML = '';
+          repeaterSelect.innerHTML = '';
+          state.nodes.forEach((n) => {
+            const opt1 = document.createElement('option');
+            opt1.value = n.id;
+            opt1.textContent = `${n.name} (${n.type})`;
+            pathSelect.appendChild(opt1);
+
+            const opt2 = document.createElement('option');
+            opt2.value = n.id;
+            opt2.textContent = `${n.name} (${n.type})`;
+            repeaterSelect.appendChild(opt2);
+          });
+          pathSelect.value = msg.pathId;
+          repeaterSelect.value = msg.repeaterId;
+        } else {
+          disambigBox.classList.remove('visible');
+        }
+
+        // Support hints for appearance
+        if (msg.repeaterSupport) {
+          fillEnabled.disabled = !msg.repeaterSupport.fills;
+          strokeColorEnabled.disabled = !msg.repeaterSupport.strokes;
+          strokeWeightEnabled.disabled = !msg.repeaterSupport.strokeWeight;
+          if (!msg.repeaterSupport.fills) {
+            fillEnabled.checked = false;
+            fillPanel.classList.add('hidden');
+          }
+          if (!msg.repeaterSupport.strokes) {
+            strokeColorEnabled.checked = false;
+            strokeColorPanel.classList.add('hidden');
+          }
+          if (!msg.repeaterSupport.strokeWeight) {
+            strokeWeightEnabled.checked = false;
+            strokeWeightPanel.classList.add('hidden');
+          }
+        }
+      }
+    };
+
+    syncRepeatUI();
+    syncScaleModeUI();
+    parent.postMessage({ pluginMessage: { type: 'init' } }, '*');
+  </script>
+</body>
+</html>
