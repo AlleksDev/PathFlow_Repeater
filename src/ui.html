@@ -74,6 +74,7 @@
     }
 
     .badge-ready { background: rgba(20, 174, 92, 0.14); color: var(--success); }
+    .badge-contour { background: rgba(151, 71, 255, 0.14); color: #9747ff; }
     .badge-warn { background: rgba(217, 119, 6, 0.14); color: var(--warning); }
     .badge-err { background: rgba(242, 72, 34, 0.14); color: var(--danger); }
 
@@ -663,6 +664,25 @@
         </div>
         <button id="swapBtn" type="button" class="btn-secondary">⇄ Intercambiar Path / Repeater</button>
       </div>
+
+      <div id="contourRoleBox" class="disambig-box">
+        <div class="disambig-row">
+          <span class="disambig-label">Repeater:</span>
+          <select id="contourRepeaterSelect"></select>
+        </div>
+        <div class="disambig-row">
+          <span class="disambig-label">Contorno A:</span>
+          <select id="contourASelect"></select>
+        </div>
+        <div class="disambig-row">
+          <span class="disambig-label">Contorno B:</span>
+          <select id="contourBSelect"></select>
+        </div>
+        <label class="check-row" style="margin-top: 2px;">
+          <input id="flipContourB" type="checkbox" />
+          <span>Invertir dirección de Contorno B</span>
+        </label>
+      </div>
     </div>
 
     <!-- 2. Repetición y espaciado -->
@@ -726,10 +746,18 @@
 
     <!-- 4. Tamaño / Escala -->
     <div class="section">
-      <div class="section-title">
+      <div id="manualScaleHeader" class="section-title">
         <label class="check-row">
           <input id="scaleEnabled" type="checkbox" />
           <span>Tamaño / Escala progresiva</span>
+        </label>
+      </div>
+
+      <div id="contourScalePanel" class="sub-panel hidden" style="border-left-color: #9747ff;">
+        <span class="hint">Escala automática activada por el ancho entre Contorno A y Contorno B.</span>
+        <label class="check-row">
+          <input id="contourLockAspect" type="checkbox" checked />
+          <span>Bloquear proporción al ajustar al contorno</span>
         </label>
       </div>
 
@@ -928,7 +956,10 @@
   <script>
     const state = {
       status: 'invalid',
+      pathMode: 'single',
       pathId: null,
+      contourAId: null,
+      contourBId: null,
       repeaterId: null,
       nodes: [],
       repeaterSize: { width: 100, height: 100 },
@@ -957,6 +988,14 @@
     const pathSelect = el('pathSelect');
     const repeaterSelect = el('repeaterSelect');
     const swapBtn = el('swapBtn');
+    const contourRoleBox = el('contourRoleBox');
+    const contourRepeaterSelect = el('contourRepeaterSelect');
+    const contourASelect = el('contourASelect');
+    const contourBSelect = el('contourBSelect');
+    const flipContourB = el('flipContourB');
+    const manualScaleHeader = el('manualScaleHeader');
+    const contourScalePanel = el('contourScalePanel');
+    const contourLockAspect = el('contourLockAspect');
     const generateBtn = el('generateBtn');
 
     const modeFixedBtn = el('modeFixedBtn');
@@ -1677,12 +1716,57 @@
       }
     });
 
+    // Contour 3-role reassignment
+    function handleContourRoleChange(changedRole) {
+      let rep = contourRepeaterSelect.value;
+      let cA = contourASelect.value;
+      let cB = contourBSelect.value;
+
+      const ids = state.nodes.map((n) => n.id);
+      if (changedRole === 'repeater') {
+        const rest = ids.filter((id) => id !== rep);
+        cA = rest[0];
+        cB = rest[1];
+      } else if (changedRole === 'contourA') {
+        if (cA === cB) cB = ids.find((id) => id !== cA && id !== rep) || cB;
+        if (cA === rep) rep = ids.find((id) => id !== cA && id !== cB) || rep;
+      } else if (changedRole === 'contourB') {
+        if (cB === cA) cA = ids.find((id) => id !== cB && id !== rep) || cA;
+        if (cB === rep) rep = ids.find((id) => id !== cB && id !== cA) || rep;
+      }
+
+      parent.postMessage(
+        {
+          pluginMessage: {
+            type: 'set-contour-roles',
+            repeaterId: rep,
+            contourAId: cA,
+            contourBId: cB,
+          },
+        },
+        '*'
+      );
+    }
+
+    contourRepeaterSelect.addEventListener('change', () => handleContourRoleChange('repeater'));
+    contourASelect.addEventListener('change', () => handleContourRoleChange('contourA'));
+    contourBSelect.addEventListener('change', () => handleContourRoleChange('contourB'));
+
     // Generate
     generateBtn.addEventListener('click', () => {
-      if (!state.pathId || !state.repeaterId) return;
+      if (state.pathMode === 'contour') {
+        if (!state.contourAId || !state.contourBId || !state.repeaterId) return;
+      } else {
+        if (!state.pathId || !state.repeaterId) return;
+      }
 
       const config = {
-        pathId: state.pathId,
+        pathMode: state.pathMode,
+        pathId: state.pathId || '',
+        contourAId: state.contourAId || undefined,
+        contourBId: state.contourBId || undefined,
+        flipContourB: flipContourB.checked,
+        contourLockAspect: contourLockAspect.checked,
         repeaterId: state.repeaterId,
         repeatMode: state.repeatMode,
         count: Number(repeatCount.value) || 1,
@@ -1739,16 +1823,24 @@
 
       if (msg.type === 'selection-update') {
         state.status = msg.status;
+        state.pathMode = msg.pathMode || 'single';
         state.pathId = msg.pathId;
+        state.contourAId = msg.contourAId || null;
+        state.contourBId = msg.contourBId || null;
         state.repeaterId = msg.repeaterId;
         state.nodes = msg.nodes || [];
         state.repeaterSize = msg.repeaterSize || { width: 100, height: 100 };
 
         statusMsg.textContent = msg.message || '';
 
+        const isContour = msg.status === 'contour';
         if (msg.status === 'ready') {
           statusBadge.className = 'badge badge-ready';
           statusBadge.textContent = 'Listo';
+          generateBtn.disabled = false;
+        } else if (isContour) {
+          statusBadge.className = 'badge badge-contour';
+          statusBadge.textContent = 'Modo Contorno';
           generateBtn.disabled = false;
         } else if (msg.status === 'disambiguate') {
           statusBadge.className = 'badge badge-warn';
@@ -1760,8 +1852,18 @@
           generateBtn.disabled = true;
         }
 
+        // Toggle manual scale vs automatic contour scale panel
+        manualScaleHeader.style.display = isContour ? 'none' : 'flex';
+        contourScalePanel.classList.toggle('hidden', !isContour);
+        if (isContour) {
+          scalePanel.classList.add('hidden');
+        } else {
+          scalePanel.classList.toggle('hidden', !scaleEnabled.checked);
+        }
+
         if (msg.pathLength > 0) {
-          metaInfo.textContent = `Path: ${msg.pathLength} px · Rep: ${state.repeaterSize.width}×${state.repeaterSize.height}`;
+          const prefix = isContour ? 'Contorno' : 'Path';
+          metaInfo.textContent = `${prefix}: ${msg.pathLength} px · Rep: ${state.repeaterSize.width}×${state.repeaterSize.height}`;
         } else {
           metaInfo.textContent = '';
         }
@@ -1786,6 +1888,43 @@
           repeaterSelect.value = msg.repeaterId;
         } else {
           disambigBox.classList.remove('visible');
+        }
+
+        // Populate 3-node contour role selectors
+        if (isContour && state.nodes.length === 3) {
+          contourRoleBox.classList.add('visible');
+          const vectorNodes = state.nodes.filter((n) => n.type === 'VECTOR');
+          const allVectors = vectorNodes.length === 3;
+
+          contourRepeaterSelect.innerHTML = '';
+          contourASelect.innerHTML = '';
+          contourBSelect.innerHTML = '';
+
+          state.nodes.forEach((n) => {
+            if (allVectors || n.type !== 'VECTOR') {
+              const optR = document.createElement('option');
+              optR.value = n.id;
+              optR.textContent = `${n.name} (${n.type})`;
+              contourRepeaterSelect.appendChild(optR);
+            }
+            if (n.type === 'VECTOR') {
+              const optA = document.createElement('option');
+              optA.value = n.id;
+              optA.textContent = `${n.name} (${n.type})`;
+              contourASelect.appendChild(optA);
+
+              const optB = document.createElement('option');
+              optB.value = n.id;
+              optB.textContent = `${n.name} (${n.type})`;
+              contourBSelect.appendChild(optB);
+            }
+          });
+
+          contourRepeaterSelect.value = msg.repeaterId;
+          contourASelect.value = msg.contourAId;
+          contourBSelect.value = msg.contourBId;
+        } else {
+          contourRoleBox.classList.remove('visible');
         }
 
         // Support hints for appearance

@@ -35,6 +35,20 @@ interface PathSample {
   x: number;
   y: number;
   angleDeg: number;
+  span?: number;
+}
+
+interface ContourPoint {
+  x: number;
+  y: number;
+  span: number;
+  cumS: number;
+}
+
+interface SampledContour {
+  points: ContourPoint[];
+  totalLength: number;
+  isClosed: boolean;
 }
 
 interface NodeSummary {
@@ -61,7 +75,12 @@ interface PathNumericStop {
 }
 
 interface GenerateConfig {
+  pathMode: 'single' | 'contour';
   pathId: string;
+  contourAId?: string;
+  contourBId?: string;
+  flipContourB?: boolean;
+  contourLockAspect?: boolean;
   repeaterId: string;
   // Repetition & Spacing
   repeatMode: 'fixed' | 'autofill';
@@ -108,6 +127,7 @@ interface GenerateConfig {
 // ============================================================================
 
 const SAMPLES_PER_SEGMENT = 80;
+const CONTOUR_SAMPLES = 200;
 const MAX_AUTOFILL_ITEMS = 500;
 
 function transformPoint(t: Transform, p: Point2D): Point2D {
@@ -366,6 +386,95 @@ function samplePathAtDistance(path: SampledPath, s: number): PathSample {
   return sampleSegmentAtLocalS(seg, targetS - seg.cumStart);
 }
 
+function buildContourPath(
+  pathA: SampledPath,
+  pathB: SampledPath,
+  flipB: boolean
+): SampledContour {
+  if (pathA.totalLength < 1e-6 || pathB.totalLength < 1e-6) {
+    return { points: [], totalLength: 0, isClosed: false };
+  }
+
+  const a0 = samplePathAtDistance(pathA, 0);
+  const a1 = samplePathAtDistance(pathA, pathA.totalLength);
+  const b0 = samplePathAtDistance(pathB, 0);
+  const b1 = samplePathAtDistance(pathB, pathB.totalLength);
+
+  const directDist =
+    Math.hypot(a0.x - b0.x, a0.y - b0.y) + Math.hypot(a1.x - b1.x, a1.y - b1.y);
+  const reverseDist =
+    Math.hypot(a0.x - b1.x, a0.y - b1.y) + Math.hypot(a1.x - b0.x, a1.y - b0.y);
+  const autoFlip = reverseDist < directDist;
+  const effectiveFlip = flipB ? !autoFlip : autoFlip;
+
+  const points: ContourPoint[] = [];
+  let cumS = 0;
+
+  for (let k = 0; k <= CONTOUR_SAMPLES; k++) {
+    const u = k / CONTOUR_SAMPLES;
+    const uB = effectiveFlip ? 1 - u : u;
+    const pA = samplePathAtDistance(pathA, u * pathA.totalLength);
+    const pB = samplePathAtDistance(pathB, uB * pathB.totalLength);
+    const mx = (pA.x + pB.x) / 2;
+    const my = (pA.y + pB.y) / 2;
+    const span = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+
+    if (k > 0) {
+      const prev = points[k - 1];
+      cumS += Math.hypot(mx - prev.x, my - prev.y);
+    }
+    points.push({ x: mx, y: my, span, cumS });
+  }
+
+  const isClosed = pathA.isClosed && pathB.isClosed;
+  return { points, totalLength: cumS, isClosed };
+}
+
+function sampleContourAtDistance(contour: SampledContour, s: number): PathSample {
+  const pts = contour.points;
+  if (pts.length < 2) {
+    return { x: 0, y: 0, angleDeg: 0, span: 1 };
+  }
+
+  let targetS = s;
+  if (contour.isClosed && contour.totalLength > 0) {
+    targetS = ((s % contour.totalLength) + contour.totalLength) % contour.totalLength;
+  } else {
+    targetS = Math.max(0, Math.min(contour.totalLength, s));
+  }
+
+  let lo = 0;
+  let hi = pts.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid].cumS <= targetS) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const p0 = pts[lo];
+  const p1 = pts[hi];
+  const segLen = p1.cumS - p0.cumS;
+  const frac = segLen > 1e-9 ? (targetS - p0.cumS) / segLen : 0;
+
+  const x = lerp(p0.x, p1.x, frac);
+  const y = lerp(p0.y, p1.y, frac);
+  const span = lerp(p0.span, p1.span, frac);
+
+  let dx = p1.x - p0.x;
+  let dy = p1.y - p0.y;
+  if (Math.hypot(dx, dy) < 1e-5) {
+    const prevIdx = Math.max(0, lo - 1);
+    const nextIdx = Math.min(pts.length - 1, hi + 1);
+    dx = pts[nextIdx].x - pts[prevIdx].x;
+    dy = pts[nextIdx].y - pts[prevIdx].y;
+  }
+  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  return { x, y, angleDeg, span };
+}
+
 // ============================================================================
 // Color & Node Property Helpers
 // ============================================================================
@@ -528,6 +637,8 @@ function moveNodeWorldDelta(node: SceneNode, dxWorld: number, dyWorld: number): 
 // ============================================================================
 
 let assignedPathId: string | null = null;
+let assignedContourAId: string | null = null;
+let assignedContourBId: string | null = null;
 let assignedRepeaterId: string | null = null;
 
 function summarizeNode(node: SceneNode): NodeSummary {
@@ -541,20 +652,153 @@ function summarizeNode(node: SceneNode): NodeSummary {
 function evaluateSelection(): void {
   const sel = figma.currentPage.selection;
 
+  // ---- 3-node Contour Mode ----
+  if (sel.length === 3) {
+    assignedPathId = null;
+    const vectors = sel.filter((n) => n.type === 'VECTOR') as VectorNode[];
+    if (vectors.length < 2) {
+      assignedContourAId = null;
+      assignedContourBId = null;
+      assignedRepeaterId = null;
+      figma.ui.postMessage({
+        type: 'selection-update',
+        status: 'invalid',
+        pathMode: 'contour',
+        message: 'Para modo Contorno (3 nodos), al menos 2 deben ser trazos Vector.',
+        nodes: sel.map(summarizeNode),
+        pathId: null,
+        contourAId: null,
+        contourBId: null,
+        repeaterId: null,
+        pathLength: 0,
+        repeaterSize: { width: 0, height: 0 },
+        repeaterSupport: { fills: false, strokes: false, strokeWeight: false },
+      });
+      return;
+    }
+
+    const byId = new Map<string, SceneNode>(sel.map((n) => [n.id, n]));
+    let contourA: VectorNode | null = null;
+    let contourB: VectorNode | null = null;
+    let repeaterNode: SceneNode | null = null;
+
+    // Preserve previous manual role assignment if still valid
+    if (
+      assignedContourAId &&
+      assignedContourBId &&
+      assignedRepeaterId &&
+      byId.has(assignedContourAId) &&
+      byId.has(assignedContourBId) &&
+      byId.has(assignedRepeaterId) &&
+      byId.get(assignedContourAId)!.type === 'VECTOR' &&
+      byId.get(assignedContourBId)!.type === 'VECTOR'
+    ) {
+      contourA = byId.get(assignedContourAId) as VectorNode;
+      contourB = byId.get(assignedContourBId) as VectorNode;
+      repeaterNode = byId.get(assignedRepeaterId)!;
+    } else if (vectors.length === 2) {
+      contourA = vectors[0];
+      contourB = vectors[1];
+      repeaterNode = sel.find((n) => n.type !== 'VECTOR')!;
+    } else {
+      // All 3 are vectors: smallest bounding box area is likely the Repeater
+      const sorted = [...vectors].sort((a, b) => a.width * a.height - b.width * b.height);
+      repeaterNode = sorted[0];
+      contourA = sorted[1];
+      contourB = sorted[2];
+    }
+
+    assignedContourAId = contourA.id;
+    assignedContourBId = contourB.id;
+    assignedRepeaterId = repeaterNode.id;
+
+    const sampledA = buildSampledPath(contourA);
+    const sampledB = buildSampledPath(contourB);
+
+    if (
+      sampledA.segments.length === 0 ||
+      sampledA.totalLength < 1e-3 ||
+      sampledB.segments.length === 0 ||
+      sampledB.totalLength < 1e-3
+    ) {
+      figma.ui.postMessage({
+        type: 'selection-update',
+        status: 'invalid',
+        pathMode: 'contour',
+        message: 'Uno de los trazos de Contorno no tiene segmentos válidos o su longitud es 0.',
+        nodes: sel.map(summarizeNode),
+        pathId: null,
+        contourAId: contourA.id,
+        contourBId: contourB.id,
+        repeaterId: repeaterNode.id,
+        pathLength: 0,
+        repeaterSize: { width: repeaterNode.width, height: repeaterNode.height },
+        repeaterSupport: getRepeaterSupport(repeaterNode),
+      });
+      return;
+    }
+
+    if (!isClonableNode(repeaterNode)) {
+      figma.ui.postMessage({
+        type: 'selection-update',
+        status: 'invalid',
+        pathMode: 'contour',
+        message: `El elemento "${repeaterNode.name}" (${repeaterNode.type}) no es clonable.`,
+        nodes: sel.map(summarizeNode),
+        pathId: null,
+        contourAId: contourA.id,
+        contourBId: contourB.id,
+        repeaterId: repeaterNode.id,
+        pathLength: 0,
+        repeaterSize: { width: repeaterNode.width, height: repeaterNode.height },
+        repeaterSupport: getRepeaterSupport(repeaterNode),
+      });
+      return;
+    }
+
+    const contour = buildContourPath(sampledA, sampledB, false);
+    figma.ui.postMessage({
+      type: 'selection-update',
+      status: 'contour',
+      pathMode: 'contour',
+      message: `Modo Contorno: "${repeaterNode.name}" se escalará automáticamente entre "${contourA.name}" y "${contourB.name}".`,
+      nodes: sel.map(summarizeNode),
+      pathId: null,
+      contourAId: contourA.id,
+      contourBId: contourB.id,
+      repeaterId: repeaterNode.id,
+      pathLength: Math.round(contour.totalLength * 100) / 100,
+      isClosed: contour.isClosed,
+      repeaterSize: {
+        width: Math.round(repeaterNode.width * 100) / 100,
+        height: Math.round(repeaterNode.height * 100) / 100,
+      },
+      repeaterSupport: getRepeaterSupport(repeaterNode),
+    });
+    return;
+  }
+
+  // ---- 2-node Single Path Mode ----
+  assignedContourAId = null;
+  assignedContourBId = null;
+
   if (sel.length !== 2) {
     assignedPathId = null;
     assignedRepeaterId = null;
     figma.ui.postMessage({
       type: 'selection-update',
       status: 'invalid',
+      pathMode: 'single',
       message:
         sel.length === 0
-          ? 'Selecciona 2 elementos: un trazo (Vector) y el elemento a repetir.'
+          ? 'Selecciona 2 elementos (Path + Repeater) o 3 elementos (2 Contornos + Repeater).'
           : sel.length === 1
-          ? `Solo hay 1 elemento seleccionado (${sel[0].name}). Selecciona 2 elementos.`
-          : `Hay ${sel.length} elementos seleccionados. Selecciona exactamente 2.`,
+          ? `Solo hay 1 elemento seleccionado (${sel[0].name}). Selecciona 2 o 3 elementos.`
+          : `Hay ${sel.length} elementos seleccionados. Selecciona 2 (Path) o 3 (Contorno).`,
       nodes: sel.map(summarizeNode),
       pathId: null,
+      contourAId: null,
+      contourBId: null,
       repeaterId: null,
       pathLength: 0,
       repeaterSize: { width: 0, height: 0 },
@@ -674,8 +918,12 @@ function evaluateSelection(): void {
 // Distance Computation along Path
 // ============================================================================
 
-function computeDistances(path: SampledPath, cfg: GenerateConfig): number[] {
-  const L = path.totalLength;
+function computeDistances(
+  totalLength: number,
+  isClosed: boolean,
+  cfg: GenerateConfig
+): number[] {
+  const L = totalLength;
   const distances: number[] = [];
 
   if (cfg.repeatMode === 'autofill') {
@@ -743,7 +991,7 @@ function computeDistances(path: SampledPath, cfg: GenerateConfig): number[] {
   let s = 0;
   let step = Math.max(0, cfg.spacing);
   for (let i = 0; i < count; i++) {
-    if (!path.isClosed && s > L + 0.001) {
+    if (!isClosed && s > L + 0.001) {
       break;
     }
     distances.push(s);
@@ -765,33 +1013,73 @@ function computeDistances(path: SampledPath, cfg: GenerateConfig): number[] {
 // ============================================================================
 
 async function generateRepeater(cfg: GenerateConfig): Promise<void> {
-  const pathRaw = await figma.getNodeByIdAsync(cfg.pathId);
   const repeaterRaw = await figma.getNodeByIdAsync(cfg.repeaterId);
-
-  if (!pathRaw || pathRaw.type !== 'VECTOR') {
-    figma.notify('Error: El Path seleccionado no es un nodo Vector válido.', { error: true });
-    return;
-  }
   if (!repeaterRaw || repeaterRaw.type === 'DOCUMENT' || repeaterRaw.type === 'PAGE') {
     figma.notify('Error: El elemento Repeater no es válido.', { error: true });
     return;
   }
 
-  const pathNode = pathRaw as VectorNode;
   const repeaterNode = repeaterRaw as SceneNode;
-
   if (!isClonableNode(repeaterNode)) {
     figma.notify(`Error: "${repeaterNode.name}" no se puede clonar.`, { error: true });
     return;
   }
 
-  const sampledPath = buildSampledPath(pathNode);
-  if (sampledPath.segments.length === 0 || sampledPath.totalLength < 1e-3) {
-    figma.notify('Error: El Path no tiene segmentos o su longitud es 0.', { error: true });
-    return;
+  const isContour = cfg.pathMode === 'contour';
+  let singlePath: SampledPath | null = null;
+  let contourPath: SampledContour | null = null;
+  let pathNodesToToggle: VectorNode[] = [];
+  let referenceParent: BaseNode | null = null;
+  let labelName = '';
+
+  if (isContour) {
+    const rawA = cfg.contourAId ? await figma.getNodeByIdAsync(cfg.contourAId) : null;
+    const rawB = cfg.contourBId ? await figma.getNodeByIdAsync(cfg.contourBId) : null;
+    if (!rawA || rawA.type !== 'VECTOR' || !rawB || rawB.type !== 'VECTOR') {
+      figma.notify('Error: Contorno A y Contorno B deben ser nodos Vector válidos.', { error: true });
+      return;
+    }
+    const vecA = rawA as VectorNode;
+    const vecB = rawB as VectorNode;
+    const sampledA = buildSampledPath(vecA);
+    const sampledB = buildSampledPath(vecB);
+    if (
+      sampledA.segments.length === 0 ||
+      sampledA.totalLength < 1e-3 ||
+      sampledB.segments.length === 0 ||
+      sampledB.totalLength < 1e-3
+    ) {
+      figma.notify('Error: Los trazos de Contorno deben tener longitud mayor a 0.', { error: true });
+      return;
+    }
+    contourPath = buildContourPath(sampledA, sampledB, Boolean(cfg.flipContourB));
+    if (contourPath.totalLength < 1e-3) {
+      figma.notify('Error: La línea media del contorno tiene longitud 0.', { error: true });
+      return;
+    }
+    pathNodesToToggle = [vecA, vecB];
+    referenceParent = vecA.parent;
+    labelName = `Contorno (${vecA.name} / ${vecB.name})`;
+  } else {
+    const pathRaw = await figma.getNodeByIdAsync(cfg.pathId);
+    if (!pathRaw || pathRaw.type !== 'VECTOR') {
+      figma.notify('Error: El Path seleccionado no es un nodo Vector válido.', { error: true });
+      return;
+    }
+    const pathNode = pathRaw as VectorNode;
+    singlePath = buildSampledPath(pathNode);
+    if (singlePath.segments.length === 0 || singlePath.totalLength < 1e-3) {
+      figma.notify('Error: El Path no tiene segmentos o su longitud es 0.', { error: true });
+      return;
+    }
+    pathNodesToToggle = [pathNode];
+    referenceParent = pathNode.parent;
+    labelName = `"${pathNode.name}"`;
   }
 
-  const distances = computeDistances(sampledPath, cfg);
+  const totalLen = isContour ? contourPath!.totalLength : singlePath!.totalLength;
+  const closed = isContour ? contourPath!.isClosed : singlePath!.isClosed;
+  const distances = computeDistances(totalLen, closed, cfg);
   if (distances.length === 0) {
     figma.notify('No se pudo generar ningún elemento con los parámetros actuales.', { error: true });
     return;
@@ -800,6 +1088,7 @@ async function generateRepeater(cfg: GenerateConfig): Promise<void> {
   const baseW = repeaterNode.width;
   const baseH = repeaterNode.height;
   const aspectRatio = baseW > 1e-6 ? baseH / baseW : 1;
+  const invAspectRatio = baseH > 1e-6 ? baseW / baseH : 1;
 
   let baseStrokeWeight = 1;
   if ('strokeWeight' in repeaterNode && repeaterNode.strokeWeight !== figma.mixed) {
@@ -808,8 +1097,8 @@ async function generateRepeater(cfg: GenerateConfig): Promise<void> {
 
   // Determine target container for generated clones
   const targetParent: BaseNode & ChildrenMixin =
-    pathNode.parent && 'appendChild' in pathNode.parent && pathNode.parent.type !== 'INSTANCE'
-      ? (pathNode.parent as BaseNode & ChildrenMixin)
+    referenceParent && 'appendChild' in referenceParent && referenceParent.type !== 'INSTANCE'
+      ? (referenceParent as BaseNode & ChildrenMixin)
       : figma.currentPage;
 
   const clones: SceneNode[] = [];
@@ -817,13 +1106,20 @@ async function generateRepeater(cfg: GenerateConfig): Promise<void> {
 
   for (let i = 0; i < total; i++) {
     const t = total > 1 ? i / (total - 1) : 0;
-    const sample = samplePathAtDistance(sampledPath, distances[i]);
+    const sample = isContour
+      ? sampleContourAtDistance(contourPath!, distances[i])
+      : samplePathAtDistance(singlePath!, distances[i]);
 
     const clone = repeaterNode.clone();
     targetParent.appendChild(clone);
 
-    // 1. Size / Scale
-    if (cfg.scaleEnabled) {
+    // 1. Size / Scale (automatic contour envelope OR manual scale)
+    if (isContour) {
+      const span = Math.max(0.01, sample.span ?? baseH);
+      const targetH = span;
+      const targetW = cfg.contourLockAspect ? targetH * invAspectRatio : baseW;
+      resizeNodeSafe(clone, targetW, targetH);
+    } else if (cfg.scaleEnabled) {
       let targetW = baseW;
       let targetH = baseH;
 
@@ -906,13 +1202,17 @@ async function generateRepeater(cfg: GenerateConfig): Promise<void> {
 
   // Group generated elements for clean layer management and single-step undo
   const group = figma.group(clones, targetParent);
-  group.name = `PathFlow Repeater (${clones.length})`;
+  group.name = isContour
+    ? `PathFlow Contour (${clones.length})`
+    : `PathFlow Repeater (${clones.length})`;
 
   // Path visibility
-  pathNode.visible = cfg.keepPathVisible;
+  for (const pNode of pathNodesToToggle) {
+    pNode.visible = cfg.keepPathVisible;
+  }
 
   figma.currentPage.selection = [group];
-  figma.notify(`✓ Generados ${clones.length} elementos sobre "${pathNode.name}".`);
+  figma.notify(`✓ Generados ${clones.length} elementos sobre ${labelName}.`);
 }
 
 // ============================================================================
@@ -926,6 +1226,8 @@ figma.on('selectionchange', () => {
 figma.ui.onmessage = async (msg: {
   type: string;
   pathId?: string;
+  contourAId?: string;
+  contourBId?: string;
   repeaterId?: string;
   config?: GenerateConfig;
 }) => {
@@ -944,6 +1246,14 @@ figma.ui.onmessage = async (msg: {
 
   if (msg.type === 'set-roles' && msg.pathId && msg.repeaterId) {
     assignedPathId = msg.pathId;
+    assignedRepeaterId = msg.repeaterId;
+    evaluateSelection();
+    return;
+  }
+
+  if (msg.type === 'set-contour-roles' && msg.contourAId && msg.contourBId && msg.repeaterId) {
+    assignedContourAId = msg.contourAId;
+    assignedContourBId = msg.contourBId;
     assignedRepeaterId = msg.repeaterId;
     evaluateSelection();
     return;
