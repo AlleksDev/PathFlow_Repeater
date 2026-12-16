@@ -49,6 +49,17 @@ interface RepeaterSupport {
   strokeWeight: boolean;
 }
 
+interface PathColorStop {
+  position: number; // 0..100
+  color: string;    // #RRGGBB
+  opacity: number;  // 0..1
+}
+
+interface PathNumericStop {
+  position: number; // 0..100
+  value: number;
+}
+
 interface GenerateConfig {
   pathId: string;
   repeaterId: string;
@@ -74,18 +85,15 @@ interface GenerateConfig {
   scaleEndY: number;
   scaleStepX: number;
   scaleStepY: number;
-  // Progressive Appearance
+  // Progressive Appearance (multi-stop)
   fillEnabled: boolean;
-  fillStart: string;
-  fillEnd: string;
+  fillStops: PathColorStop[];
   strokeColorEnabled: boolean;
-  strokeStart: string;
-  strokeEnd: string;
+  strokeStops: PathColorStop[];
   strokeWeightEnabled: boolean;
-  strokeWeightMode: 'startEnd' | 'step';
+  strokeWeightMode: 'stops' | 'step';
   strokeWeightUnit: 'px' | '%';
-  strokeWeightStart: number;
-  strokeWeightEnd: number;
+  strokeWeightStops: PathNumericStop[];
   strokeWeightStep: number;
   // Offset
   offsetX: number;
@@ -389,6 +397,74 @@ function lerpRgb(c1: RGB, c2: RGB, t: number): RGB {
     g: lerp(c1.g, c2.g, t),
     b: lerp(c1.b, c2.b, t),
   };
+}
+
+function sampleColorStops(stops: PathColorStop[], t: number): { color: RGB; opacity: number } {
+  if (!stops || stops.length === 0) {
+    return { color: { r: 0, g: 0, b: 0 }, opacity: 1 };
+  }
+  const sorted = [...stops].sort((a, b) => a.position - b.position);
+  const pct = Math.max(0, Math.min(100, t * 100));
+
+  if (pct <= sorted[0].position || sorted.length === 1) {
+    return {
+      color: hexToRgb(sorted[0].color),
+      opacity: Math.max(0, Math.min(1, sorted[0].opacity ?? 1)),
+    };
+  }
+  const last = sorted[sorted.length - 1];
+  if (pct >= last.position) {
+    return {
+      color: hexToRgb(last.color),
+      opacity: Math.max(0, Math.min(1, last.opacity ?? 1)),
+    };
+  }
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (pct >= a.position && pct <= b.position) {
+      const span = b.position - a.position;
+      const localT = span > 1e-6 ? (pct - a.position) / span : 0;
+      const opA = Math.max(0, Math.min(1, a.opacity ?? 1));
+      const opB = Math.max(0, Math.min(1, b.opacity ?? 1));
+      return {
+        color: lerpRgb(hexToRgb(a.color), hexToRgb(b.color), localT),
+        opacity: lerp(opA, opB, localT),
+      };
+    }
+  }
+
+  return {
+    color: hexToRgb(last.color),
+    opacity: Math.max(0, Math.min(1, last.opacity ?? 1)),
+  };
+}
+
+function sampleNumericStops(stops: PathNumericStop[], t: number): number {
+  if (!stops || stops.length === 0) return 1;
+  const sorted = [...stops].sort((a, b) => a.position - b.position);
+  const pct = Math.max(0, Math.min(100, t * 100));
+
+  if (pct <= sorted[0].position || sorted.length === 1) {
+    return sorted[0].value;
+  }
+  const last = sorted[sorted.length - 1];
+  if (pct >= last.position) {
+    return last.value;
+  }
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (pct >= a.position && pct <= b.position) {
+      const span = b.position - a.position;
+      const localT = span > 1e-6 ? (pct - a.position) / span : 0;
+      return lerp(a.value, b.value, localT);
+    }
+  }
+
+  return last.value;
 }
 
 function isClonableNode(node: SceneNode): boolean {
@@ -725,11 +801,6 @@ async function generateRepeater(cfg: GenerateConfig): Promise<void> {
   const baseH = repeaterNode.height;
   const aspectRatio = baseW > 1e-6 ? baseH / baseW : 1;
 
-  const fillStartRgb = hexToRgb(cfg.fillStart);
-  const fillEndRgb = hexToRgb(cfg.fillEnd);
-  const strokeStartRgb = hexToRgb(cfg.strokeStart);
-  const strokeEndRgb = hexToRgb(cfg.strokeEnd);
-
   let baseStrokeWeight = 1;
   if ('strokeWeight' in repeaterNode && repeaterNode.strokeWeight !== figma.mixed) {
     baseStrokeWeight = repeaterNode.strokeWeight;
@@ -801,15 +872,15 @@ async function generateRepeater(cfg: GenerateConfig): Promise<void> {
     const currentCenter = getNodeCenterWorld(clone);
     moveNodeWorldDelta(clone, targetX - currentCenter.x, targetY - currentCenter.y);
 
-    // 4. Progressive Appearance
+    // 4. Progressive Appearance (multi-stop)
     if (cfg.fillEnabled && 'fills' in clone) {
-      const rgb = lerpRgb(fillStartRgb, fillEndRgb, t);
-      clone.fills = [{ type: 'SOLID', color: rgb }];
+      const sampledFill = sampleColorStops(cfg.fillStops, t);
+      clone.fills = [{ type: 'SOLID', color: sampledFill.color, opacity: sampledFill.opacity }];
     }
 
     if (cfg.strokeColorEnabled && 'strokes' in clone) {
-      const rgb = lerpRgb(strokeStartRgb, strokeEndRgb, t);
-      clone.strokes = [{ type: 'SOLID', color: rgb }];
+      const sampledStroke = sampleColorStops(cfg.strokeStops, t);
+      clone.strokes = [{ type: 'SOLID', color: sampledStroke.color, opacity: sampledStroke.opacity }];
       if ('strokeWeight' in clone && clone.strokeWeight === 0 && !cfg.strokeWeightEnabled) {
         clone.strokeWeight = 1;
       }
@@ -817,13 +888,9 @@ async function generateRepeater(cfg: GenerateConfig): Promise<void> {
 
     if (cfg.strokeWeightEnabled && 'strokeWeight' in clone) {
       let weight = baseStrokeWeight;
-      if (cfg.strokeWeightMode === 'startEnd') {
-        if (cfg.strokeWeightUnit === 'px') {
-          weight = lerp(cfg.strokeWeightStart, cfg.strokeWeightEnd, t);
-        } else {
-          const pct = lerp(cfg.strokeWeightStart, cfg.strokeWeightEnd, t);
-          weight = baseStrokeWeight * (pct / 100);
-        }
+      if (cfg.strokeWeightMode === 'stops') {
+        const val = sampleNumericStops(cfg.strokeWeightStops, t);
+        weight = cfg.strokeWeightUnit === 'px' ? val : baseStrokeWeight * (val / 100);
       } else {
         if (cfg.strokeWeightUnit === 'px') {
           weight = baseStrokeWeight + i * cfg.strokeWeightStep;
